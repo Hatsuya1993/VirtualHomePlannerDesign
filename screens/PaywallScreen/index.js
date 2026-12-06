@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
     ActivityIndicator,
     Alert,
@@ -10,9 +10,14 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AnimatedPressable } from "../../components/AnimatedPressable";
-import { useEntitlements, FREE_AI_TRIES } from "../../context/EntitlementsContext";
+import {
+    useEntitlements,
+    FREE_AI_TRIES,
+    FREE_SAVED_DESIGNS,
+} from "../../context/EntitlementsContext";
 import { report } from "../../utils/report";
 import { colors, radius } from "../../utils/theme";
+import { track } from "../../utils/analytics";
 
 // A package's free intro offer rendered as "3 days free", or null when the
 // product has no trial attached in App Store Connect. Read from the store at
@@ -54,6 +59,11 @@ const planLabel = (pkg) =>
 
 const FEATURES = [
     {
+        icon: "albums-outline",
+        title: "Unlimited saved designs",
+        sub: "Keep a plan for every room, home and idea, and come back to any of them.",
+    },
+    {
         icon: "image-outline",
         title: "Turn any photo into a floor plan",
         sub: "Snap a plan and get an editable diagram, as often as you need.",
@@ -80,7 +90,29 @@ const FEATURES = [
     },
 ];
 
-export const PaywallScreen = ({ navigation }) => {
+// What sent the user here, so the headline can speak to it. Anything not
+// listed gets the general pitch.
+const WOW = {
+    title: "Love your plan?",
+    sub: "Unlock all floors, premium finishes and every AI tool.",
+};
+const HEADLINES = {
+    wow_save: WOW,
+    wow_3d: WOW,
+    save_limit: {
+        title: "Keep every design",
+        sub: `Your free plan holds ${FREE_SAVED_DESIGNS} saved design${FREE_SAVED_DESIGNS === 1 ? "" : "s"}. Go Pro to save this one and every plan after it.`,
+    },
+};
+
+export const PaywallScreen = ({ navigation, route }) => {
+    const source = route?.params?.source ?? "unknown";
+    const headline = HEADLINES[source];
+    useEffect(() => {
+        track("paywall_viewed", { source });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     const {
         pro,
         aiTriesUsed,
@@ -111,16 +143,24 @@ export const PaywallScreen = ({ navigation }) => {
     const leadTrial = plans.find((p) => p.trial)?.trial ?? null;
 
     const proAlert = () =>
-        Alert.alert("You're Pro! 🎉", "Enjoy unlimited AI.", [
+        Alert.alert("You're Pro! 🎉", "Everything is unlocked.", [
             { text: "Great", onPress: () => navigation.goBack() },
         ]);
 
     const handlePurchase = async (pkg) => {
         if (!pkg || busy) return;
         setBusy(true);
+        const product = pkg.product?.identifier ?? pkg.identifier;
         try {
-            if (await purchase(pkg)) proAlert();
+            const ok = await purchase(pkg);
+            track("purchase_result", { result: ok ? "success" : "not_pro", product, source });
+            if (ok) proAlert();
         } catch (e) {
+            track("purchase_result", {
+                result: e?.userCancelled ? "cancelled" : "failed",
+                product,
+                source,
+            });
             if (!e?.userCancelled) {
                 report(e, { feature: "purchase" });
                 Alert.alert("Purchase failed", e?.message ?? "Please try again.");
@@ -198,11 +238,13 @@ export const PaywallScreen = ({ navigation }) => {
                 <View style={styles.crown}>
                     <Ionicons name="sparkles" size={30} color="#FFFFFF" />
                 </View>
-                <Text style={styles.title}>Go Pro</Text>
+                <Text style={styles.title}>{headline?.title ?? "Go Pro"}</Text>
                 <Text style={styles.subtitle}>
-                    {leadTrial
-                        ? `Start with ${leadTrial}. Cancel before it ends and you won't be charged.`
-                        : "Unlock every AI feature in the app, with no limits."}
+                    {headline
+                        ? headline.sub
+                        : leadTrial
+                          ? `Start with ${leadTrial}. Cancel before it ends and you won't be charged.`
+                          : "Unlimited designs, every floor and finish, and all the AI tools."}
                 </Text>
 
                 <View style={styles.card}>

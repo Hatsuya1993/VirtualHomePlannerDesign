@@ -13,6 +13,7 @@ import {
     wallsHaveGap,
 } from "../../utils/roomGeometry";
 import { colors, radius } from "../../utils/theme";
+import { track } from "../../utils/analytics";
 
 const GAP_HIGHLIGHT = "#EF4444"; // red marker for the loose wall ends causing a gap
 const GRID = 26; // grid cell size in points (screen space)
@@ -329,6 +330,10 @@ export const DrawWallsScreen = ({ navigation, route }) => {
                         } else if (hasGap) {
                             setWarningVisible(true);
                         } else {
+                            track("walls_drawn", {
+                                walls: walls.length,
+                                traced: !!imageUri,
+                            });
                             navigation.navigate("PlanPreview", {
                                 walls,
                                 imageUri,

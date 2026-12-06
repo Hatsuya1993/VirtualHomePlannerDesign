@@ -3,6 +3,7 @@ import {
     collection,
     deleteDoc,
     doc,
+    getCountFromServer,
     onSnapshot,
     orderBy,
     query,
@@ -30,6 +31,12 @@ export const saveDesign = async (uid, { walls, furniture, floors, name }) => {
         updatedAt: serverTimestamp(),
     });
     return ref.id;
+};
+
+// How many designs the user has saved, counted on the server (no docs read).
+export const countDesigns = async (uid) => {
+    const snap = await getCountFromServer(designsCol(uid));
+    return snap.data().count;
 };
 
 export const updateDesign = (uid, id, { walls, furniture, floors, name }) =>

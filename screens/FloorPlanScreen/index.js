@@ -26,6 +26,7 @@ import {
     RoomOutline,
 } from "../../components/FloorPlanShapes";
 import { colors, radius, shadow } from "../../utils/theme";
+import { secondsSince, track } from "../../utils/analytics";
 
 // Fixed drawing scale so a generated diagram has the SAME real-world size on
 // every device (previously shapes were scaled to fit the screen, which made
@@ -473,19 +474,28 @@ export const FloorPlanScreen = ({ navigation }) => {
 
     const startAutoRecognition = async (uri) => {
         if (!canUseAi) {
-            navigation.navigate("Paywall");
+            track("paywall_blocked", { feature: "floorplan_scan" });
+            navigation.navigate("Paywall", { source: "scan_limit" });
             return;
         }
+        track("floorplan_started", { source: "photo_scan" });
         setRecognizing(true);
+        const started = Date.now();
         try {
             const rec = await recognizeFloorPlan(uri);
             const walls = recognizedToWalls(rec, winWidth);
             if (walls.length < 3) {
                 throw new Error("Couldn't build a room from the detected walls.");
             }
+            track("floorplan_scan_result", {
+                ok: true,
+                seconds: secondsSince(started),
+                walls: walls.length,
+            });
             onAiSuccess();
             navigation.navigate("PlanPreview", { walls });
         } catch (e) {
+            track("floorplan_scan_result", { ok: false, seconds: secondsSince(started) });
             report(e, { feature: "recognition", source: "floorplan" });
             Alert.alert("Automatic Recognition", String(e?.message ?? e));
         } finally {
@@ -493,6 +503,7 @@ export const FloorPlanScreen = ({ navigation }) => {
         }
     };
     const startManualDrawing = (uri) => {
+        track("floorplan_started", { source: "photo_trace" });
         navigation.navigate("DrawWalls", { imageUri: uri });
     };
 
@@ -533,7 +544,9 @@ export const FloorPlanScreen = ({ navigation }) => {
     // outline already drawn as walls.
     const handleSelectShape = (variant) => {
         const walls = shapeToWalls(variant, winWidth);
-        if (walls.length) navigation.navigate("PlanPreview", { walls });
+        if (!walls.length) return;
+        track("floorplan_started", { source: "shape", shape: String(variant) });
+        navigation.navigate("PlanPreview", { walls });
     };
     // "Draw Walls From Scratch" opens the empty editor; the furnished presets
     // open Plan Preview with their walls, doors and windows drawn.
@@ -541,11 +554,14 @@ export const FloorPlanScreen = ({ navigation }) => {
         const plan = PLANS.find((p) => p.key === key);
         if (!plan) return;
         if (plan.draw) {
+            track("floorplan_started", { source: "draw" });
             navigation.navigate("DrawWalls", {});
             return;
         }
         const walls = presetToRoom(plan, winWidth);
-        if (walls.length) navigation.navigate("PlanPreview", { walls });
+        if (!walls.length) return;
+        track("floorplan_started", { source: "preset", preset: plan.key });
+        navigation.navigate("PlanPreview", { walls });
     };
 
     return (

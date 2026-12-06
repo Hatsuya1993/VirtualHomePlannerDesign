@@ -24,6 +24,8 @@ import {
 } from "../../utils/socialAuth";
 import { reportAuth } from "../../utils/report";
 import { colors, radius } from "../../utils/theme";
+import { track } from "../../utils/analytics";
+import { getAdditionalUserInfo } from "firebase/auth";
 
 // Map common Firebase auth error codes to friendly messages.
 const friendlyError = (e) => {
@@ -78,7 +80,13 @@ export const AuthScreen = ({ navigation, route }) => {
         try {
             if (isLogin) await login(email, password);
             else await register(email, password);
+            track(isLogin ? "login_completed" : "signup_completed", { method: "email" });
         } catch (e) {
+            track("auth_failed", {
+                method: "email",
+                mode: isLogin ? "login" : "register",
+                code: String(e?.code ?? "unknown"),
+            });
             reportAuth(e, { feature: isLogin ? "login" : "register" });
             Alert.alert(isLogin ? "Login failed" : "Sign up failed", friendlyError(e));
         } finally {
@@ -94,8 +102,21 @@ export const AuthScreen = ({ navigation, route }) => {
     const runSocial = async (fn, isCancel, label) => {
         setBusy(true);
         try {
-            await fn(); // success flips into the app via onAuthStateChanged
+            // Success flips into the app via onAuthStateChanged.
+            const cred = await fn();
+            const isNew = cred ? getAdditionalUserInfo(cred)?.isNewUser : undefined;
+            track(isNew ? "signup_completed" : "login_completed", {
+                method: label.toLowerCase(),
+            });
         } catch (e) {
+            if (isCancel(e)) {
+                track("auth_cancelled", { method: label.toLowerCase() });
+            } else {
+                track("auth_failed", {
+                    method: label.toLowerCase(),
+                    code: String(e?.code ?? "unknown"),
+                });
+            }
             if (!isCancel(e)) {
                 reportAuth(e, { feature: `social-${label.toLowerCase()}` });
                 Alert.alert(`${label} sign-in failed`, friendlyError(e));
