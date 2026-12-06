@@ -45,7 +45,7 @@ export const signInWithGoogle = async () => {
     // idToken location moved to `res.data` in newer library versions.
     const idToken = res?.data?.idToken ?? res?.idToken;
     if (!idToken) throw new Error("No Google ID token returned.");
-    await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+    return signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
 };
 
 export const isGoogleCancel = (e) =>
@@ -105,7 +105,7 @@ export const signInWithApple = async () => {
         idToken: appleCred.identityToken,
         rawNonce,
     });
-    await signInWithCredential(auth, credential);
+    return signInWithCredential(auth, credential);
 };
 
 export const isAppleCancel = (e) => e?.code === "ERR_REQUEST_CANCELED";

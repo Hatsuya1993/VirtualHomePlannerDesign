@@ -17,6 +17,7 @@ import { chooseImage } from "../../utils/imagePick";
 import { generateRedesign } from "../../utils/aiRedesign";
 import { report } from "../../utils/report";
 import { colors, radius, shadow } from "../../utils/theme";
+import { secondsSince, track } from "../../utils/analytics";
 
 export const AiRedesignScreen = ({ navigation }) => {
     const { canUseAi, onAiSuccess } = useEntitlements();
@@ -37,15 +38,19 @@ export const AiRedesignScreen = ({ navigation }) => {
     const generate = async () => {
         if (!room || !item) return;
         if (!canUseAi) {
-            navigation.navigate("Paywall");
+            track("paywall_blocked", { feature: "ai_redesign" });
+            navigation.navigate("Paywall", { source: "ai_limit" });
             return;
         }
         setGenerating(true);
+        const started = Date.now();
         try {
             const out = await generateRedesign(room, item);
             setResult(out.uri);
+            track("ai_redesign_result", { ok: true, seconds: secondsSince(started) });
             onAiSuccess();
         } catch (e) {
+            track("ai_redesign_result", { ok: false, seconds: secondsSince(started) });
             report(e, { feature: "ai-redesign" });
             Alert.alert("AI Redesign", String(e?.message ?? e));
         } finally {

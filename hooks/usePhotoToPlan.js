@@ -57,7 +57,7 @@ export const usePhotoToPlan = (navigation) => {
     // Open the Gallery/Camera chooser (behind the AI paywall).
     const start = () => {
         if (!canUseAi) {
-            navigation.navigate("Paywall");
+            navigation.navigate("Paywall", { source: "scan_limit" });
             return;
         }
         if (Platform.OS === "ios") {

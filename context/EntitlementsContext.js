@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 import {
     doc,
@@ -8,6 +8,7 @@ import {
     serverTimestamp,
     setDoc,
 } from "firebase/firestore";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as StoreReview from "expo-store-review";
 import { db } from "../utils/firebase";
 import {
@@ -22,6 +23,9 @@ import { useAuth } from "./AuthContext";
 
 // Free users get this many AI generations before the paywall.
 export const FREE_AI_TRIES = 3;
+// Free users can keep this many saved designs; saving another needs Pro.
+// Designs already saved stay editable either way.
+export const FREE_SAVED_DESIGNS = 1;
 
 const EntitlementsContext = createContext(null);
 
@@ -36,6 +40,13 @@ export const EntitlementsProvider = ({ children }) => {
     const [packages, setPackages] = useState([]); // offering.availablePackages
     // productId -> may this customer actually use the product's intro offer?
     const [introEligible, setIntroEligible] = useState({});
+    // Which user Firestore and RevenueCat last answered for. Keyed by uid (not
+    // a boolean) so the first render after a sign-in can't reuse the previous
+    // session's answer and show a subscriber the login paywall.
+    const [fsLoadedUid, setFsLoadedUid] = useState(null);
+    const [rcCheckedUid, setRcCheckedUid] = useState(null);
+    // The login paywall shows at most once per app launch (per sign-in).
+    const loginPaywallShownRef = useRef(false);
 
     const pro = purchasesAvailable ? rcPro : firestorePro;
 
@@ -69,8 +80,12 @@ export const EntitlementsProvider = ({ children }) => {
                 setFirestorePro(!!d.pro);
                 setAiTriesUsed(d.aiTriesUsed || 0);
                 setLoading(false);
+                setFsLoadedUid(user.uid);
             },
-            () => setLoading(false)
+            () => {
+                setLoading(false);
+                setFsLoadedUid(user.uid);
+            }
         );
 
         // Firestore can throw INTERNAL ASSERTION FAILED if the listener is torn
@@ -171,8 +186,10 @@ export const EntitlementsProvider = ({ children }) => {
         if (user) {
             Purchases.logIn(user.uid)
                 .then(({ customerInfo }) => setRcPro(isProInfo(customerInfo)))
-                .catch((e) => report(e, { feature: "revenuecat", op: "logIn" }));
+                .catch((e) => report(e, { feature: "revenuecat", op: "logIn" }))
+                .finally(() => setRcCheckedUid(user.uid));
         } else {
+            loginPaywallShownRef.current = false;
             // Only log out a previously-identified user — RevenueCat errors if
             // logOut is called while already anonymous (e.g. on first launch).
             Purchases.isAnonymous()
@@ -184,6 +201,34 @@ export const EntitlementsProvider = ({ children }) => {
 
     const aiTriesLeft = pro ? Infinity : Math.max(0, FREE_AI_TRIES - aiTriesUsed);
     const canUseAi = pro || aiTriesLeft > 0;
+    // Subscription status is settled (Firestore and RevenueCat both answered).
+    const proKnown =
+        !!user &&
+        fsLoadedUid === user.uid &&
+        (!purchasesAvailable || rcCheckedUid === user.uid);
+
+    // Show the paywall once after login to anyone not subscribed. It can be
+    // closed; returns true when the caller should navigate to it.
+    // The "wow moment" paywall: once per user (per device), the first time
+    // they save a design or look at their plan in 3D. Resolves true when the
+    // caller should show it, and marks it shown in the same step.
+    const takeWowPaywall = async () => {
+        if (!user || !proKnown || pro) return false;
+        const key = `wowPaywallShown:${user.uid}`;
+        try {
+            if (await AsyncStorage.getItem(key)) return false;
+            await AsyncStorage.setItem(key, "1");
+            return true;
+        } catch {
+            return false; // storage unavailable: skip rather than nag repeatedly
+        }
+    };
+
+    const takeLoginPaywall = () => {
+        if (!user || !proKnown || pro || loginPaywallShownRef.current) return false;
+        loginPaywallShownRef.current = true;
+        return true;
+    };
 
     const recordAiUse = async () => {
         if (pro || !user) return;
@@ -248,6 +293,9 @@ export const EntitlementsProvider = ({ children }) => {
                 onAiSuccess,
                 activatePro,
                 refreshOfferings,
+                proKnown,
+                takeLoginPaywall,
+                takeWowPaywall,
             }}
         >
             {children}

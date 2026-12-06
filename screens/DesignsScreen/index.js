@@ -7,6 +7,7 @@ import { FadeSlideIn } from "../../components/FadeSlideIn";
 import { PlanMiniature } from "../../components/PlanMiniature";
 import { PromptModal } from "../../components/PromptModal";
 import { useAuth } from "../../context/AuthContext";
+import { useEntitlements } from "../../context/EntitlementsContext";
 import { deleteDesign, renameDesign, subscribeDesigns } from "../../utils/designs";
 import { report } from "../../utils/report";
 import { colors, radius, shadow } from "../../utils/theme";
@@ -54,16 +55,22 @@ export const DesignsScreen = ({ navigation }) => {
     const { user } = useAuth();
     const [designs, setDesigns] = useState([]);
     const [renaming, setRenaming] = useState(null);
+    const { pro, proKnown, takeLoginPaywall } = useEntitlements();
 
     useEffect(() => {
         if (!user) return undefined;
         return subscribeDesigns(user.uid, setDesigns, () => {});
     }, [user]);
 
-    // No paywall here. It is shown at the moments the user actually hits the
-    // free-AI limit — see usePhotoToPlan, AiRedesignScreen, FloorPlanScreen and
-    // PlanPreviewScreen — so it never interrupts a user who has yet to see the
-    // app work.
+    // Once per launch, after login, offer Pro to anyone not subscribed. The
+    // paywall has a close button; the limit-based triggers (save limit, AI
+    // tries, floors, finishes) still fire later for those who close it.
+    useEffect(() => {
+        if (takeLoginPaywall()) {
+            navigation.navigate("Paywall", { source: "login" });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [proKnown, pro]);
 
     const openDesign = (design) => {
         navigation.navigate("PlanPreview", {

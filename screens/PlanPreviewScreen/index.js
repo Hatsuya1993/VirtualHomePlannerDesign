@@ -66,8 +66,8 @@ import {
 } from "../../utils/roomGeometry";
 import { buildPlanHtml, buildShareText, computeStats } from "../../utils/planStats";
 import { useAuth } from "../../context/AuthContext";
-import { renameDesign, saveDesign, updateDesign } from "../../utils/designs";
-import { useEntitlements } from "../../context/EntitlementsContext";
+import { countDesigns, renameDesign, saveDesign, updateDesign } from "../../utils/designs";
+import { FREE_SAVED_DESIGNS, useEntitlements } from "../../context/EntitlementsContext";
 import { FloorSheet } from "../../components/FloorSheet";
 import { defaultFloorName, floorsFromParams, makeFloor, outerWallsOf } from "../../utils/floors";
 import { isStairs, stairVoidContent } from "../../utils/stairs";
@@ -76,6 +76,7 @@ import { DesignSheet } from "../../components/DesignSheet";
 import { DEFAULT_FLOOR_FINISH, floorPattern2D, wallFinishOf } from "../../utils/finishes";
 import { report } from "../../utils/report";
 import { colors, radius } from "../../utils/theme";
+import { track } from "../../utils/analytics";
 
 const WALL_COLOR = "#4C7CA8";
 const SELECTED_COLOR = colors.info;
@@ -278,7 +279,7 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
     const [furnitureEditVisible, setFurnitureEditVisible] = useState(false);
     const [clashWarningVisible, setClashWarningVisible] = useState(false);
     const { units } = useUnits();
-    const { pro } = useEntitlements();
+    const { pro, takeWowPaywall } = useEntitlements();
     // Multi-floor: `floors` holds every floor; the one being edited lives in
     // the `walls`/`furniture` state above (its entry in `floors` is synced on
     // floor switch / save / navigation via syncedFloors()).
@@ -1239,7 +1240,7 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
     const addFloor = (blank) => {
         if (!pro) {
             setFloorSheetVisible(false);
-            navigation.navigate("Paywall");
+            navigation.navigate("Paywall", { source: "floors" });
             return;
         }
         const fs = syncedFloors();
@@ -1305,7 +1306,9 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
         ? floorBelow.furniture.filter(isStairs).map((f) => stairVoidContent(f, PX_PER_IN))
         : [];
 
-    const handleSave = async () => {
+    // `opts.silent` skips the "Saved" alert (used for the automatic save after
+    // buying Pro, which would otherwise stack on the paywall's own alert).
+    const handleSave = async (opts) => {
         if (!user) {
             Alert.alert("Sign in required", "Please sign in to save your design.");
             return;
@@ -1325,13 +1328,49 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
         };
         setSaving(true);
         try {
+            // Free plan: a new design only fits under the saved-design limit.
+            // Updating one that's already saved is always allowed.
+            if (!savedId && !pro) {
+                let saved = 0;
+                try {
+                    saved = await countDesigns(user.uid);
+                } catch (e) {
+                    // Offline or the count failed: let the save through rather
+                    // than lose the user's work over a billing check.
+                    report(e, { feature: "save-limit-count" });
+                }
+                if (saved >= FREE_SAVED_DESIGNS) {
+                    track("paywall_blocked", { feature: "save_design", saved });
+                    pendingSaveRef.current = true;
+                    navigation.navigate("Paywall", { source: "save_limit" });
+                    return;
+                }
+            }
             if (savedId) {
                 await updateDesign(user.uid, savedId, payload);
             } else {
                 const id = await saveDesign(user.uid, payload);
                 setSavedId(id);
             }
-            Alert.alert("Saved", "Your design is in My Designs.");
+            track("design_saved", {
+                first_save: !savedId,
+                floors: allFloors.length,
+                walls: allFloors.reduce((n, f) => n + f.walls.length, 0),
+                furniture: allFloors.reduce((n, f) => n + (f.furniture?.length ?? 0), 0),
+            });
+            if (!opts?.silent) {
+                // First save of a new plan is a "wow" moment: offer Pro once,
+                // after they've dismissed the confirmation.
+                const offerPro = !savedId && (await takeWowPaywall());
+                Alert.alert("Saved", "Your design is in My Designs.", [
+                    {
+                        text: "OK",
+                        onPress: offerPro
+                            ? () => navigation.navigate("Paywall", { source: "wow_save" })
+                            : undefined,
+                    },
+                ]);
+            }
         } catch (e) {
             report(e, { feature: "save-design" });
             Alert.alert("Couldn't save", e?.message ?? "Please try again.");
@@ -1339,6 +1378,46 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
             setSaving(false);
         }
     };
+
+    // Coming back from the first 3D view is the other "wow" moment. Offer Pro
+    // on return rather than interrupting the 3D view itself.
+    const viewed3DRef = useRef(false);
+    // The focus listener is registered once, so read the latest entitlement
+    // check through a ref rather than the one from the first render.
+    const takeWowRef = useRef(takeWowPaywall);
+    takeWowRef.current = takeWowPaywall;
+    useEffect(
+        () =>
+            navigation.addListener("focus", async () => {
+                if (!viewed3DRef.current) return;
+                viewed3DRef.current = false;
+                if (await takeWowRef.current()) {
+                    navigation.navigate("Paywall", { source: "wow_3d" });
+                }
+            }),
+        [navigation]
+    );
+    const open3D = () => {
+        viewed3DRef.current = true;
+        navigation.navigate("Room3D", {
+            walls,
+            furniture,
+            name,
+            floors: syncedFloors(),
+            floorIndex,
+        });
+    };
+
+    // Blocked by the save limit and then bought Pro: finish the save they
+    // asked for as soon as they're back, so the plan isn't lost.
+    const pendingSaveRef = useRef(false);
+    useEffect(() => {
+        if (pro && pendingSaveRef.current) {
+            pendingSaveRef.current = false;
+            handleSave({ silent: true });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [pro]);
 
     // Show/edit the design title. Renames the saved doc immediately if it exists;
     // otherwise the new name is used the next time you Save.
@@ -1412,7 +1491,7 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
         if (key === "measure") {
             navigation.navigate("Measurements", { walls });
         } else if (key === "upgrade") {
-            navigation.navigate("Paywall");
+            navigation.navigate("Paywall", { source: "menu" });
         } else if (key === "love") {
             StoreReview.hasAction()
                 .then((a) => a && StoreReview.requestReview())
@@ -2249,13 +2328,7 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
                             ? setWarningVisible(true)
                             : hasClash
                             ? setClashWarningVisible(true)
-                            : navigation.navigate("Room3D", {
-                                  walls,
-                                  furniture,
-                                  name,
-                                  floors: syncedFloors(),
-                                  floorIndex,
-                              })
+                            : open3D()
                     }
                     scaleTo={0.9}
                     style={styles.tool}
@@ -2376,7 +2449,7 @@ export const PlanPreviewScreen = ({ navigation, route }) => {
                 onApply={applyDesign}
                 onProBlocked={() => {
                     setDesignSheet(null);
-                    navigation.navigate("Paywall");
+                    navigation.navigate("Paywall", { source: "finishes" });
                 }}
                 onClose={() => setDesignSheet(null)}
             />

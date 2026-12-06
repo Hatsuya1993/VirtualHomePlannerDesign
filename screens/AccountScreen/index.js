@@ -162,7 +162,7 @@ export const AccountScreen = ({ navigation }) => {
                     : "No active subscription found on this account.",
                 [
                     { text: "OK", style: "cancel" },
-                    { text: "Go Pro", onPress: () => navigation.navigate("Paywall") },
+                    { text: "Go Pro", onPress: () => navigation.navigate("Paywall", { source: "account" }) },
                 ]
             );
             return;
@@ -258,7 +258,7 @@ export const AccountScreen = ({ navigation }) => {
                 {/* Pro / upgrade */}
                 <FadeSlideIn delay={60}>
                     <AnimatedPressable
-                        onPress={() => navigation.navigate("Paywall")}
+                        onPress={() => navigation.navigate("Paywall", { source: "account" })}
                         scaleTo={0.98}
                         style={[styles.proCard, isPro && styles.proCardActive]}
                     >
